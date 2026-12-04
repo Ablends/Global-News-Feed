@@ -1,0 +1,660 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#03060d">
+<meta name="description" content="Today's major world news stories on a live 3D globe, with the connections between them.">
+<title>World Brief Globe</title>
+
+<!--
+  WORLD BRIEF GLOBE
+  One self-contained page: no build step. It loads two things from the internet:
+    1. globe.gl (a 3D globe library built on three.js) from a CDN (a public file server)
+    2. worldbrief.json (today's stories), which sits next to this file
+  Everything else (layout, colors, behavior) is in this file, top to bottom:
+    STYLE  -> how it looks
+    HTML   -> the parts of the screen
+    SCRIPT -> how it behaves (loading data, drawing the globe, taps, panels)
+-->
+
+<!-- The globe library. The version number is pinned so an update can't break the page. -->
+<script src="https://cdn.jsdelivr.net/npm/globe.gl@2.46.2/dist/globe.gl.min.js"></script>
+
+<style>
+  /* ---------- Colors and sizes used everywhere (change them here) ---------- */
+  :root {
+    --bg: #03060d;
+    --panel: rgba(8, 16, 30, 0.88);
+    --line: rgba(120, 190, 255, 0.22);
+    --text: #dcecff;
+    --dim: #7f97b3;
+    --accent: #59d0ff;
+    --mono: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, Consolas, monospace;
+    --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+               font-family: var(--sans); overflow: hidden; -webkit-tap-highlight-color: transparent; }
+  button { font: inherit; color: inherit; cursor: pointer; }
+  a { color: var(--accent); }
+
+  /* The globe fills the whole screen, behind everything else */
+  #globe { position: fixed; inset: 0; }
+
+  /* ---------- Header (top bar) ---------- */
+  header {
+    position: fixed; top: 0; left: 0; right: 0; z-index: 10;
+    padding: calc(env(safe-area-inset-top) + 10px) 14px 8px;
+    background: linear-gradient(180deg, rgba(3,6,13,0.95) 40%, rgba(3,6,13,0));
+    pointer-events: none;           /* let touches fall through to the globe... */
+  }
+  header > * { pointer-events: auto; } /* ...except on the header's own controls */
+  .title-row { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+  h1 { margin: 0; font: 600 15px/1.2 var(--mono); letter-spacing: 0.22em; text-transform: uppercase; }
+  h1 .live { display: inline-block; width: 8px; height: 8px; margin-right: 8px; border-radius: 50%;
+             background: #3ddc97; box-shadow: 0 0 10px #3ddc97; animation: blink 2s infinite; vertical-align: 1px; }
+  @keyframes blink { 50% { opacity: 0.3; } }
+  .meta { font: 11px/1.5 var(--mono); color: var(--dim); letter-spacing: 0.04em; }
+  .meta b { color: var(--text); font-weight: 600; }
+
+  /* Filter chips and view buttons: one row that scrolls sideways on phones */
+  .controls { display: flex; gap: 6px; margin-top: 10px; overflow-x: auto; scrollbar-width: none; padding-bottom: 2px; }
+  .controls::-webkit-scrollbar { display: none; }
+  .chip {
+    flex: none; display: inline-flex; align-items: center; gap: 6px;
+    padding: 6px 11px; border-radius: 999px; border: 1px solid var(--line);
+    background: rgba(10, 22, 40, 0.7); font: 11px/1 var(--mono); letter-spacing: 0.06em; text-transform: uppercase;
+  }
+  .chip .dot { width: 8px; height: 8px; border-radius: 50%; }
+  .chip[aria-pressed="false"] { opacity: 0.38; }
+  .chip.view[aria-pressed="true"] { border-color: var(--accent); color: var(--accent); }
+  .sep { flex: none; width: 1px; background: var(--line); margin: 2px 4px; }
+
+  /* ---------- Story / connection panel ----------
+     Phones: a "bottom sheet" that slides up. Wide screens: a side panel on the right. */
+  #panel {
+    position: fixed; z-index: 20; left: 0; right: 0; bottom: 0;
+    max-height: 62vh; overflow-y: auto; padding: 8px 18px calc(env(safe-area-inset-bottom) + 18px);
+    background: var(--panel); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
+    border-top: 1px solid var(--line); border-radius: 18px 18px 0 0;
+    transform: translateY(105%); transition: transform 0.3s ease;
+  }
+  #panel.open { transform: none; }
+  #panel .grab { width: 40px; height: 4px; border-radius: 2px; background: var(--line); margin: 4px auto 10px; }
+  @media (min-width: 820px) {
+    /* Starts below the header so the date and "updated" time stay visible */
+    #panel { left: auto; top: 96px; width: 400px; max-height: none; border-radius: 16px 0 0 0;
+             border-top: 1px solid var(--line); border-left: 1px solid var(--line); padding-top: 22px;
+             transform: translateX(105%); }
+    #panel .grab { display: none; }
+  }
+  .close { position: absolute; top: 10px; right: 12px; width: 34px; height: 34px; border-radius: 50%;
+           border: 1px solid var(--line); background: transparent; font-size: 18px; line-height: 1; }
+
+  .kicker { font: 11px/1.4 var(--mono); letter-spacing: 0.12em; text-transform: uppercase; color: var(--dim); }
+  .kicker .cat { font-weight: 700; }
+  #panel h2 { margin: 6px 40px 6px 0; font-size: 20px; line-height: 1.25; }
+  .place { font: 12px/1.4 var(--mono); color: var(--dim); margin-bottom: 10px; }
+  .summary { font-size: 15px; line-height: 1.55; margin: 0 0 12px; }
+  .source { display: inline-block; font: 12px/1 var(--mono); padding: 9px 12px; border: 1px solid var(--line);
+            border-radius: 8px; text-decoration: none; margin-bottom: 16px; }
+  .section { font: 11px/1 var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--dim);
+             margin: 8px 0 8px; padding-top: 12px; border-top: 1px solid var(--line); }
+  .conn { display: block; width: 100%; text-align: left; background: rgba(255,255,255,0.03);
+          border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+  .conn .h { font-size: 14px; font-weight: 600; margin: 3px 0; }
+  .conn .r { font-size: 13px; color: var(--dim); line-height: 1.4; }
+  .pips { letter-spacing: 2px; }
+
+  /* ---------- Full-screen overlays: Threads view and List view ---------- */
+  .overlay { position: fixed; inset: 0; z-index: 15; overflow-y: auto; display: none;
+             background: rgba(3, 6, 13, 0.9); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px);
+             padding: 150px 16px calc(env(safe-area-inset-bottom) + 24px); }
+  .overlay.show { display: block; }
+  .overlay .inner { max-width: 720px; margin: 0 auto; }
+  .card { border: 1px solid var(--line); border-radius: 14px; padding: 14px; margin-bottom: 14px; background: rgba(10,22,40,0.6); }
+  .card h3 { margin: 4px 0 10px; font-size: 16px; }
+  .row { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; background: none;
+         border: 0; border-top: 1px solid rgba(120,190,255,0.08); padding: 10px 2px; }
+  .row:first-of-type { border-top: 0; }
+  .row .dot { flex: none; width: 10px; height: 10px; border-radius: 50%; margin-top: 5px; }
+  .row .h { font-size: 15px; font-weight: 600; line-height: 1.3; }
+  .row .s { font: 11px/1.5 var(--mono); color: var(--dim); margin-top: 2px; }
+  .empty { text-align: center; color: var(--dim); font: 13px/1.6 var(--mono); padding: 40px 10px; }
+
+  /* Small message that pops up at the bottom ("Brief updated", errors) */
+  #toast { position: fixed; z-index: 30; left: 50%; bottom: calc(env(safe-area-inset-bottom) + 20px);
+           transform: translate(-50%, 30px); opacity: 0; transition: 0.3s; pointer-events: none;
+           background: var(--panel); border: 1px solid var(--line); border-radius: 999px;
+           padding: 9px 16px; font: 12px/1 var(--mono); white-space: nowrap; }
+  #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+  /* Message in the middle of the screen when there's no data yet */
+  #notice { position: fixed; z-index: 5; left: 50%; top: 50%; transform: translate(-50%, -50%);
+            max-width: 320px; text-align: center; font: 13px/1.6 var(--mono); color: var(--dim);
+            background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 18px; display: none; }
+
+  /* Mouse-hover tooltip on desktop */
+  .tip { font: 12px/1.35 var(--sans); background: var(--panel); border: 1px solid var(--line);
+         border-radius: 8px; padding: 6px 9px; max-width: 260px; color: var(--text); }
+</style>
+</head>
+<body>
+
+<div id="globe" aria-label="Interactive globe of today's world news"></div>
+
+<header>
+  <div class="title-row">
+    <h1><span class="live"></span>World Brief</h1>
+    <div class="meta" id="meta">Loading…</div>
+  </div>
+  <div class="controls" id="controls" role="toolbar" aria-label="Filters and views">
+    <!-- Category chips are added here by the script -->
+  </div>
+</header>
+
+<aside id="panel" aria-live="polite">
+  <div class="grab"></div>
+  <button class="close" id="closePanel" aria-label="Close">×</button>
+  <div id="panelBody"></div>
+</aside>
+
+<section class="overlay" id="threadsView" aria-label="Threads"><div class="inner" id="threadsBody"></div></section>
+<section class="overlay" id="listView" aria-label="List of stories"><div class="inner" id="listBody"></div></section>
+
+<div id="notice"></div>
+<div id="toast" role="status"></div>
+
+<script>
+/* =========================================================================
+   SETTINGS
+   ========================================================================= */
+const DATA_URL = 'worldbrief.json';
+const RECHECK_MINUTES = 15;   // how often to look for a newer brief while the page is open
+const IDLE_SECONDS = 10;      // resume spinning after this long with no touches
+const TIMEZONE = 'America/Denver';
+
+// One color per category (also used for the filter chips)
+const CATEGORY_COLORS = {
+  politics: '#4ea8ff',
+  economy:  '#ffc145',
+  conflict: '#ff4d5e',
+  tech:     '#b07cff',
+  climate:  '#3ddc97',
+  health:   '#ff8fc7',
+  science:  '#4ee6e6',
+};
+
+// How each kind of connection is drawn. Dash numbers are fractions of the arc length;
+// "speed" is milliseconds for one dash to travel the arc (0 = no movement).
+const LINK_STYLES = {
+  'cause':         { label: 'Cause',         dash: 0.35, gap: 0.12, speed: 1600 },
+  'follow-up':     { label: 'Follow-up',     dash: 0.2,  gap: 0.2,  speed: 2600 },
+  'market-impact': { label: 'Market impact', dash: 0.6,  gap: 0.3,  speed: 900  },
+  'same-actor':    { label: 'Same actor',    dash: 1,    gap: 0,    speed: 0    },
+  'same-topic':    { label: 'Same topic',    dash: 0.04, gap: 0.04, speed: 5000 },
+};
+
+/* =========================================================================
+   STATE: everything the page remembers while it's open
+   ========================================================================= */
+let brief = { stories: [], links: [] };      // the loaded worldbrief.json
+let storyById = new Map();
+const activeCategories = new Set(Object.keys(CATEGORY_COLORS)); // categories switched on
+let arcsOn = true;
+let selected = null;        // { kind: 'story', id } or { kind: 'link', link } or null
+let view = 'globe';         // 'globe' | 'threads' | 'list'
+const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* =========================================================================
+   SMALL HELPERS
+   ========================================================================= */
+const $ = (id) => document.getElementById(id);
+
+// Build an HTML element safely. Text is always set with textContent, so nothing
+// in the news data can ever be run as code on this page.
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  for (const [key, value] of Object.entries(props)) {
+    if (key === 'class') node.className = value;
+    else if (key === 'style') node.setAttribute('style', value);
+    else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+    else node.setAttribute(key, value);
+  }
+  for (const child of children.flat()) {
+    if (child == null) continue;
+    node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  }
+  return node;
+}
+
+// For the hover tooltips, globe.gl wants an HTML string, so special characters are escaped.
+const escapeHtml = (s) => String(s).replace(/[&<>"']/g, (c) =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Only allow normal web links (blocks odd link types like "javascript:")
+const safeUrl = (u) => (/^https?:\/\//i.test(u || '') ? u : null);
+
+const colorOf = (story) => CATEGORY_COLORS[story.category] || '#ffffff';
+
+// Turn "#4ea8ff" into "rgba(78,168,255,0.5)" so colors can fade
+function withAlpha(hex, alpha) {
+  const n = parseInt(hex.slice(1), 16);
+  return `rgba(${n >> 16},${(n >> 8) & 255},${n & 255},${alpha})`;
+}
+
+// Replace everything inside a box with new content (lists are flattened, empty values skipped)
+function setChildren(node, ...kids) {
+  node.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
+}
+
+const pips = (n) => '●'.repeat(n) + '○'.repeat(5 - n);
+
+function toast(message) {
+  const t = $('toast');
+  t.textContent = message;
+  t.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove('show'), 3500);
+}
+
+/* =========================================================================
+   THE GLOBE
+   ========================================================================= */
+const world = new Globe($('globe'), { animateIn: true })
+  .globeImageUrl('https://cdn.jsdelivr.net/npm/three-globe@2.45.7/example/img/earth-night.jpg')
+  .bumpImageUrl('https://cdn.jsdelivr.net/npm/three-globe@2.45.7/example/img/earth-topology.png')
+  .backgroundImageUrl('https://cdn.jsdelivr.net/npm/three-globe@2.45.7/example/img/night-sky.png')
+  .atmosphereColor('#3a9bff')
+  .atmosphereAltitude(0.2)
+  .pointOfView({ lat: 25, lng: -40, altitude: 2.4 });
+
+// --- Story points: a small glowing column per story ---
+world
+  .pointLat('lat').pointLng('lng')
+  .pointColor((s) => (isDimmed(s) ? withAlpha(colorOf(s), 0.18) : colorOf(s)))
+  .pointRadius((s) => 0.28 + s.importance * 0.12)          // bigger = more important
+  .pointAltitude((s) => 0.01 + s.importance * 0.007)
+  .pointsMerge(false)
+  .pointsTransitionDuration(500)
+  .pointLabel((s) => `<div class="tip"><b>${escapeHtml(s.headline)}</b><br>${escapeHtml(s.place)}</div>`)
+  .onPointClick((s) => selectStory(s.id));
+
+// --- Pulsing rings under each story ("sonar" effect) ---
+world
+  .ringLat('lat').ringLng('lng')
+  .ringColor((s) => (t) => withAlpha(colorOf(s), (isDimmed(s) ? 0.15 : 0.9) * (1 - t)))
+  .ringMaxRadius((s) => 1.2 + s.importance * 0.7)
+  .ringPropagationSpeed(1.6)
+  .ringRepeatPeriod((s) => 2600 - s.importance * 250);
+
+// --- Connection arcs ---
+world
+  .arcStartLat((l) => storyById.get(l.from).lat)
+  .arcStartLng((l) => storyById.get(l.from).lng)
+  .arcEndLat((l) => storyById.get(l.to).lat)
+  .arcEndLng((l) => storyById.get(l.to).lng)
+  .arcColor((l) => {
+    const a = colorOf(storyById.get(l.from));
+    const b = colorOf(storyById.get(l.to));
+    const alpha = arcIsHighlighted(l) ? 0.95 : (selected ? 0.07 : 0.55);
+    return [withAlpha(a, alpha), withAlpha(b, alpha)];      // fades from one story's color to the other's
+  })
+  .arcStroke((l) => l.strength * 0.32 + (arcIsHighlighted(l) ? 0.25 : 0))  // thicker = stronger link
+  .arcDashLength((l) => LINK_STYLES[l.type]?.dash ?? 0.4)
+  .arcDashGap((l) => LINK_STYLES[l.type]?.gap ?? 0.2)
+  .arcDashAnimateTime((l) => (reduceMotion ? 0 : LINK_STYLES[l.type]?.speed ?? 2000))
+  .arcAltitudeAutoScale(0.45)
+  .arcsTransitionDuration(0)
+  .arcLabel((l) => `<div class="tip">${escapeHtml(LINK_STYLES[l.type]?.label || l.type)}: ${escapeHtml(l.reason)}</div>`)
+  .onArcClick((l) => selectLink(l));
+
+// Tapping the globe itself: pick the nearest story if the tap was close to one
+// (stories are small targets on a phone), otherwise close the panel.
+world.onGlobeClick(({ lat, lng }) => {
+  const reach = Math.max(2.5, world.pointOfView().altitude * 4); // degrees; zoomed out = bigger reach
+  let best = null, bestDist = Infinity;
+  for (const s of visibleStories()) {
+    const d = Math.hypot(s.lat - lat, (s.lng - lng) * Math.cos((lat * Math.PI) / 180));
+    if (d < bestDist) { best = s; bestDist = d; }
+  }
+  if (best && bestDist < reach) selectStory(best.id);
+  else clearSelection();
+});
+
+// Keep the globe the size of the window
+function resize() { world.width(window.innerWidth).height(window.innerHeight); }
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- Slow auto-rotate: pause on touch, resume after 10s idle ---------- */
+const controls = world.controls();
+controls.autoRotate = !reduceMotion;
+controls.autoRotateSpeed = 0.35;
+let idleTimer = null;
+
+function pauseRotation() {
+  controls.autoRotate = false;
+  clearTimeout(idleTimer);
+}
+function scheduleResume() {
+  clearTimeout(idleTimer);
+  if (reduceMotion) return;
+  idleTimer = setTimeout(() => {
+    // Don't spin away while a story or connection is open; it resumes after you close it.
+    if (!selected) controls.autoRotate = true;
+  }, IDLE_SECONDS * 1000);
+}
+const globeEl = $('globe');
+globeEl.addEventListener('pointerdown', pauseRotation);
+globeEl.addEventListener('pointerup', scheduleResume);
+globeEl.addEventListener('wheel', () => { pauseRotation(); scheduleResume(); }, { passive: true });
+
+/* =========================================================================
+   FILTERS & SELECTION
+   ========================================================================= */
+const visibleStories = () => brief.stories.filter((s) => activeCategories.has(s.category));
+
+function visibleLinks() {
+  if (!arcsOn) return [];
+  const shown = new Set(visibleStories().map((s) => s.id));
+  return brief.links.filter((l) => shown.has(l.from) && shown.has(l.to));
+}
+
+// Which stories connect to the selected one (so we can dim the rest)
+function relatedIds() {
+  if (!selected) return null;
+  if (selected.kind === 'link') return new Set([selected.link.from, selected.link.to]);
+  const ids = new Set([selected.id]);
+  for (const l of brief.links) {
+    if (l.from === selected.id) ids.add(l.to);
+    if (l.to === selected.id) ids.add(l.from);
+  }
+  return ids;
+}
+function isDimmed(story) {
+  const ids = relatedIds();
+  return ids !== null && !ids.has(story.id);
+}
+function arcIsHighlighted(link) {
+  if (!selected) return false;
+  if (selected.kind === 'link') return selected.link === link;
+  return link.from === selected.id || link.to === selected.id;
+}
+
+// Redraw the globe layers with the current filters and selection
+function redraw() {
+  const stories = visibleStories();
+  world.pointsData(stories);
+  world.ringsData(reduceMotion ? [] : stories);
+  world.arcsData(visibleLinks());
+}
+
+function selectStory(id) {
+  const story = storyById.get(id);
+  if (!story) return;
+  // If its category is filtered out, switch that category back on so it can be seen
+  if (!activeCategories.has(story.category)) { activeCategories.add(story.category); renderChips(); }
+  selected = { kind: 'story', id };
+  pauseRotation();
+  showView('globe');
+  // Camera flies there. It aims slightly off the story so the story isn't hidden
+  // behind the panel: below it on phones (bottom sheet), to its right on desktop (side panel).
+  const wide = window.innerWidth >= 820;
+  world.pointOfView({
+    lat: wide ? story.lat : Math.max(-80, story.lat - 14),
+    lng: wide ? story.lng + 14 : story.lng,
+    altitude: 1.5,
+  }, 1200);
+  renderStoryPanel(story);
+  redraw();
+}
+
+function selectLink(link) {
+  selected = { kind: 'link', link };
+  pauseRotation();
+  const a = storyById.get(link.from), b = storyById.get(link.to);
+  // Fly to the midpoint between the two stories (simple average is fine for a view target)
+  world.pointOfView({ lat: (a.lat + b.lat) / 2, lng: midLng(a.lng, b.lng), altitude: 2 }, 1200);
+  renderLinkPanel(link);
+  redraw();
+}
+
+// Average two longitudes the short way round (so Japan + California meet over the Pacific)
+function midLng(a, b) {
+  let d = b - a;
+  if (d > 180) d -= 360;
+  if (d < -180) d += 360;
+  return ((a + d / 2 + 540) % 360) - 180;
+}
+
+function clearSelection() {
+  if (!selected) return;
+  selected = null;
+  $('panel').classList.remove('open');
+  redraw();
+  scheduleResume();
+}
+$('closePanel').addEventListener('click', clearSelection);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { clearSelection(); showView('globe'); } });
+
+/* =========================================================================
+   PANELS (story details and connection card)
+   ========================================================================= */
+function linksOf(id) {
+  return brief.links
+    .filter((l) => l.from === id || l.to === id)
+    .map((l) => ({ link: l, other: storyById.get(l.from === id ? l.to : l.from) }))
+    .sort((x, y) => y.link.strength - x.link.strength);
+}
+
+function kicker(story) {
+  return el('div', { class: 'kicker' },
+    el('span', { class: 'cat', style: `color:${colorOf(story)}` }, story.category), ' · ',
+    el('span', { class: 'pips', title: `Importance ${story.importance} of 5` }, pips(story.importance)));
+}
+
+function renderStoryPanel(story) {
+  const url = safeUrl(story.url);
+  const connections = linksOf(story.id);
+  setChildren($('panelBody'), 
+    kicker(story),
+    el('h2', {}, story.headline),
+    el('div', { class: 'place' }, '◎ ', story.place),
+    el('p', { class: 'summary' }, story.summary),
+    url ? el('a', { class: 'source', href: url, target: '_blank', rel: 'noopener' }, `Read at ${story.source} ↗`)
+        : el('div', { class: 'place' }, `Source: ${story.source}`),
+    el('div', { class: 'section' }, `Connected to (${connections.length})`),
+    connections.length
+      ? connections.map(({ link, other }) =>
+          el('button', { class: 'conn', onclick: () => selectStory(other.id) },
+            el('div', { class: 'kicker' },
+              el('span', { class: 'cat', style: `color:${colorOf(other)}` }, LINK_STYLES[link.type]?.label || link.type),
+              ` · strength ${link.strength}/3`),
+            el('div', { class: 'h' }, other.headline),
+            el('div', { class: 'r' }, link.reason)))
+      : el('div', { class: 'r', style: 'color:var(--dim);font-size:13px' }, 'No direct connections today.'));
+  $('panel').classList.add('open');
+  $('panel').scrollTop = 0;
+}
+
+function renderLinkPanel(link) {
+  const a = storyById.get(link.from), b = storyById.get(link.to);
+  const storyButton = (s) => el('button', { class: 'conn', onclick: () => selectStory(s.id) },
+    kicker(s), el('div', { class: 'h' }, s.headline), el('div', { class: 'r' }, s.place));
+  setChildren($('panelBody'), 
+    el('div', { class: 'kicker' }, 'Connection · ', LINK_STYLES[link.type]?.label || link.type,
+      ` · strength ${link.strength}/3`),
+    el('h2', {}, link.reason),
+    el('div', { class: 'section' }, 'Between'),
+    storyButton(a),
+    el('div', { class: 'kicker', style: 'text-align:center;margin:-2px 0 6px' }, '⇅'),
+    storyButton(b));
+  $('panel').classList.add('open');
+  $('panel').scrollTop = 0;
+}
+
+/* =========================================================================
+   HEADER: date, last updated, counts, and the chip row
+   ========================================================================= */
+function renderMeta() {
+  const meta = $('meta');
+  if (!brief.updated_at) { meta.textContent = 'No brief yet'; return; }
+  // The brief's date (shown as e.g. "Fri, Dec 4")
+  const day = new Date(brief.date + 'T12:00:00Z').toLocaleDateString('en-US',
+    { weekday: 'short', month: 'short', day: 'numeric', timeZone: 'UTC' });
+  // When it was last refreshed, in Denver time
+  const updated = new Date(brief.updated_at).toLocaleTimeString('en-US',
+    { hour: 'numeric', minute: '2-digit', timeZone: TIMEZONE, timeZoneName: 'short' });
+  setChildren(meta, 
+    el('b', {}, day), ` · updated ${updated} · `,
+    el('b', {}, brief.stories.length), ' stories · ',
+    el('b', {}, brief.links.length), ' links');
+}
+
+function renderChips() {
+  const chip = (label, pressed, onclick, color, extraClass = '') =>
+    el('button', { class: `chip ${extraClass}`, 'aria-pressed': String(pressed), onclick },
+      color ? el('span', { class: 'dot', style: `background:${color};box-shadow:0 0 6px ${color}` }) : null, label);
+
+  const views = ['globe', 'threads', 'list'].map((v) =>
+    chip(v[0].toUpperCase() + v.slice(1), view === v, () => showView(v), null, 'view'));
+
+  // Only show chips for categories that appear in today's brief
+  const present = new Set(brief.stories.map((s) => s.category));
+  const categories = Object.entries(CATEGORY_COLORS)
+    .filter(([cat]) => present.has(cat))
+    .map(([cat, color]) => chip(cat, activeCategories.has(cat), () => {
+      if (activeCategories.has(cat)) activeCategories.delete(cat); else activeCategories.add(cat);
+      if (selected?.kind === 'story' && !activeCategories.has(storyById.get(selected.id).category)) clearSelection();
+      renderChips(); redraw(); renderOverlays();
+    }, color));
+
+  const arcs = chip('Arcs', arcsOn, () => { arcsOn = !arcsOn; renderChips(); redraw(); }, null, 'view');
+
+  setChildren($('controls'), ...views, el('span', { class: 'sep' }), arcs, el('span', { class: 'sep' }), ...categories);
+}
+
+/* =========================================================================
+   THREADS VIEW and LIST VIEW
+   ========================================================================= */
+function showView(next) {
+  view = next;
+  $('threadsView').classList.toggle('show', view === 'threads');
+  $('listView').classList.toggle('show', view === 'list');
+  if (view !== 'globe') $('panel').classList.remove('open');
+  else if (selected) $('panel').classList.add('open');
+  renderChips();
+  renderOverlays();
+}
+
+function storyRow(s) {
+  return el('button', { class: 'row', onclick: () => selectStory(s.id) },
+    el('span', { class: 'dot', style: `background:${colorOf(s)};box-shadow:0 0 6px ${colorOf(s)}` }),
+    el('span', {},
+      el('div', { class: 'h' }, s.headline),
+      el('div', { class: 's' }, `${s.place} · ${s.category} · ${s.source} · ${pips(s.importance)}`)));
+}
+
+// A "thread" = a group of stories joined by links (directly or through each other).
+// This uses a classic trick called union-find to group them.
+function buildThreads(stories) {
+  const parent = new Map(stories.map((s) => [s.id, s.id]));
+  const find = (x) => (parent.get(x) === x ? x : find(parent.get(x)));
+  for (const l of brief.links) {
+    if (parent.has(l.from) && parent.has(l.to)) parent.set(find(l.from), find(l.to));
+  }
+  const groups = new Map();
+  for (const s of stories) {
+    const root = find(s.id);
+    if (!groups.has(root)) groups.set(root, []);
+    groups.get(root).push(s);
+  }
+  const all = [...groups.values()].map((g) => g.sort((a, b) => b.importance - a.importance));
+  const threads = all.filter((g) => g.length > 1)
+    .sort((a, b) => b.length - a.length || b[0].importance - a[0].importance);
+  const singles = all.filter((g) => g.length === 1).map((g) => g[0]);
+  return { threads, singles };
+}
+
+function renderOverlays() {
+  const stories = visibleStories();
+  const nothing = el('div', { class: 'empty' }, 'No stories to show. Try switching some categories back on.');
+
+  if (view === 'threads') {
+    const { threads, singles } = buildThreads(stories);
+    setChildren($('threadsBody'), 
+      stories.length ? null : nothing,
+      ...threads.map((g, i) => el('div', { class: 'card' },
+        el('div', { class: 'kicker' }, `Thread ${i + 1} · ${g.length} stories`),
+        el('h3', {}, g[0].headline),
+        ...g.map(storyRow))),
+      singles.length ? el('div', { class: 'card' },
+        el('div', { class: 'kicker' }, `Standalone · ${singles.length} stories`),
+        el('h3', {}, 'Not connected to other stories today'),
+        ...singles.map(storyRow)) : null);
+  }
+
+  if (view === 'list') {
+    const sorted = [...stories].sort((a, b) => b.importance - a.importance);
+    setChildren($('listBody'), stories.length
+      ? el('div', { class: 'card' }, el('div', { class: 'kicker' }, 'All stories · most important first'), ...sorted.map(storyRow))
+      : nothing);
+  }
+}
+
+/* =========================================================================
+   LOADING THE DATA (on open, then every 15 minutes)
+   ========================================================================= */
+async function loadBrief({ quiet = false } = {}) {
+  try {
+    // "?t=..." makes every request unique, so phones and browsers can't serve an old cached copy
+    const response = await fetch(`${DATA_URL}?t=${Date.now()}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const data = await response.json();
+    if (!Array.isArray(data.stories) || !Array.isArray(data.links)) throw new Error('bad format');
+
+    if (data.updated_at === brief.updated_at) return;   // nothing new
+    const firstLoad = !brief.updated_at;
+    applyBrief(data);
+    if (!firstLoad) toast('Brief updated');
+  } catch (error) {
+    console.error('Could not load the brief:', error);
+    if (!quiet) toast(brief.stories.length ? 'Could not check for updates' : 'Could not load the brief');
+    if (!brief.stories.length) showNotice('Could not load today\'s brief. Check your connection and reload.');
+  }
+}
+
+function applyBrief(data) {
+  brief = data;
+  storyById = new Map(data.stories.map((s) => [s.id, s]));
+  // Drop any link that points to a story that doesn't exist (keeps the globe from crashing)
+  brief.links = data.links.filter((l) => storyById.has(l.from) && storyById.has(l.to));
+
+  // Keep the current selection if that story is still in the new brief
+  if (selected?.kind === 'story' && !storyById.has(selected.id)) clearSelection();
+  if (selected?.kind === 'link') clearSelection();
+
+  showNotice(data.stories.length ? '' : 'No brief yet. The first automatic refresh hasn\'t run. Check back soon.');
+  renderMeta();
+  renderChips();
+  redraw();
+  renderOverlays();
+  if (selected?.kind === 'story') renderStoryPanel(storyById.get(selected.id));
+}
+
+function showNotice(text) {
+  $('notice').textContent = text;
+  $('notice').style.display = text ? 'block' : 'none';
+}
+
+loadBrief();
+setInterval(() => loadBrief({ quiet: true }), RECHECK_MINUTES * 60 * 1000);
+// Phones pause pages in the background; check again as soon as it's back on screen
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') loadBrief({ quiet: true });
+});
+</script>
+</body>
+</html>

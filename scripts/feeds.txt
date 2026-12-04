@@ -1,0 +1,23 @@
+# News feeds the refresh script reads.
+# One feed per line:   Outlet name | RSS link | note (where it's from, leaning)
+# Lines starting with # are ignored. To remove a feed, put # in front of it.
+# If a feed stops working, the script just skips it and says so in the log.
+#
+# The mix aims for balance: several regions of the world, public broadcasters,
+# and outlets that lean left, center and right.
+
+BBC World | https://feeds.bbci.co.uk/news/world/rss.xml | UK public broadcaster, center
+NPR World | https://feeds.npr.org/1004/rss.xml | US public radio, center-left
+The Guardian World | https://www.theguardian.com/world/rss | UK, left-leaning
+Wall Street Journal World | https://feeds.content.dowjones.io/public/rss/RSSWorldNews | US, center-right, business focus
+Fox News World | https://moxie.foxnews.com/google-publisher/world.xml | US, right-leaning
+CBC World | https://www.cbc.ca/webfeed/rss/rss-world | Canada public broadcaster, center
+Al Jazeera | https://www.aljazeera.com/xml/rss/all.xml | Qatar, Middle East focus
+DW World | https://rss.dw.com/rdf/rss-en-world | Germany public broadcaster, center
+France 24 | https://www.france24.com/en/rss | France public broadcaster, center
+The Hindu International | https://www.thehindu.com/news/international/feeder/default.rss | India, center-left
+Times of India World | https://timesofindia.indiatimes.com/rssfeeds/296589292.cms | India, center-right
+South China Morning Post | https://www.scmp.com/rss/91/feed | Hong Kong, Asia focus
+Japan Times | https://www.japantimes.co.jp/feed/ | Japan, center
+Africanews | https://www.africanews.com/feed/rss | Pan-African, center
+MercoPress | https://en.mercopress.com/rss | Uruguay, Latin America focus

@@ -1,0 +1,111 @@
+# World Brief: refresh the news 3x a day and publish the site.
+#
+# GitHub's computers run this file. It does three jobs:
+#   1. check   - is this one of the 3 daily refresh times in Denver?
+#   2. refresh - run scripts/refresh.py, then save (commit) the new worldbrief.json
+#   3. deploy  - publish the site/ folder to GitHub Pages
+#
+# It also runs when you click "Run workflow" on the Actions tab (refreshes right away),
+# and when someone pushes a change to the site/ folder (publishes, no refresh).
+
+name: World Brief
+
+on:
+  schedule:
+    # GitHub only understands UTC time, and Denver switches between
+    # MST (UTC-7, winter) and MDT (UTC-6, summer). So we list BOTH versions of
+    # each time, and the "check" job below keeps only the one that matches today.
+    #   6:30am Denver  = 13:30 UTC in winter, 12:30 UTC in summer
+    #  12:30pm Denver  = 19:30 UTC in winter, 18:30 UTC in summer
+    #   6:30pm Denver  = 01:30 UTC in winter, 00:30 UTC in summer
+    - cron: "30 13 * * *"
+    - cron: "30 12 * * *"
+    - cron: "30 19 * * *"
+    - cron: "30 18 * * *"
+    - cron: "30 1 * * *"
+    - cron: "30 0 * * *"
+  workflow_dispatch:       # adds the "Run workflow" button
+  push:
+    branches: [main]
+    paths: ["site/**"]
+
+permissions:
+  contents: write          # to save the new worldbrief.json into the repo
+  pages: write             # to publish the site
+  id-token: write          # required by GitHub Pages publishing
+
+# Never run two copies at the same time (they'd both try to save the file)
+concurrency:
+  group: world-brief
+  cancel-in-progress: false
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      refresh: ${{ steps.decide.outputs.refresh }}
+    steps:
+      - id: decide
+        env:
+          EVENT: ${{ github.event_name }}
+          CRON: ${{ github.event.schedule }}
+        run: |
+          if [ "$EVENT" = "workflow_dispatch" ]; then echo "refresh=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          if [ "$EVENT" = "push" ]; then echo "refresh=false" >> "$GITHUB_OUTPUT"; exit 0; fi
+          # Scheduled run: is Denver on winter time (MST) or summer time (MDT) today?
+          zone=$(TZ=America/Denver date +%Z)
+          case "$zone:$CRON" in
+            "MST:30 13 * * *"|"MST:30 19 * * *"|"MST:30 1 * * *") echo "refresh=true" >> "$GITHUB_OUTPUT" ;;
+            "MDT:30 12 * * *"|"MDT:30 18 * * *"|"MDT:30 0 * * *") echo "refresh=true" >> "$GITHUB_OUTPUT" ;;
+            *) echo "refresh=skip" >> "$GITHUB_OUTPUT"; echo "Not a refresh time on $zone; skipping." ;;
+          esac
+
+  refresh:
+    needs: check
+    if: needs.check.outputs.refresh != 'skip'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        if: needs.check.outputs.refresh == 'true'
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Build the new brief
+        if: needs.check.outputs.refresh == 'true'
+        env:
+          # The key comes from the repo's secret store (Settings > Secrets), never from the code
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          pip install -r scripts/requirements.txt
+          python scripts/refresh.py
+
+      # Only reached if the script succeeded. If it failed, nothing is saved and
+      # the site keeps the last good brief.
+      - name: Save the new brief to the repo
+        if: needs.check.outputs.refresh == 'true'
+        run: |
+          git config user.name "world-brief-bot"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/worldbrief.json site/archive
+          if git diff --cached --quiet; then echo "No changes."; exit 0; fi
+          git commit -m "Brief update $(TZ=America/Denver date '+%Y-%m-%d %H:%M %Z')"
+          git pull --rebase origin main
+          git push
+
+      - name: Package the site for Pages
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  deploy:
+    needs: refresh
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
